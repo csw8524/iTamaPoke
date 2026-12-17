@@ -88,7 +88,7 @@ function drawCardProfile(now) {
   ctx.fillStyle = UI.track;
   ctx.fillText(fns.renameHint(), TP.cx, 332);
 
-  statusEl.textContent = `Card · ${head} · bond ${bond}`;
+  statusEl.textContent = (isTW ? `${head} · 親密度 ${bond}` : `Card · ${head} · bond ${bond}`);
 }
 
 function personalityColor(kind) {
@@ -154,7 +154,7 @@ function drawCardPersonality() {
   drawPersonalityRecord(178, 334, fns.typeRecordLabel(), fns.typeHigh(), "#F3B7D9");
   drawPersonalityRecord(304, 334, fns.statsBattleTitle(), fns.bestBattleStreak(), UI.barBad);
 
-  statusEl.textContent = `Card · Personality · ${fns.personalityName()}`;
+  statusEl.textContent = (isTW ? `個性 · ${fns.personalityName()}` : `Card · Personality · ${fns.personalityName()}`);
 }
 
 function drawStatBar(y, label, value, maxBar, color) {
@@ -205,7 +205,7 @@ function drawCardStats() {
   ctx.fillText(fns.trainButtonText(), 96 + 137, 332 + 18);
   ctx.textBaseline = "alphabetic";
 
-  statusEl.textContent = `Card · Battle stats`;
+  statusEl.textContent = (isTW ? `對戰紀錄` : `Card · Battle stats`);
 }
 
 function cardStatsTap(x, y) {
@@ -243,7 +243,7 @@ function drawCardMedals() {
     ctx.fillText((got ? "✓ " : "") + fns.medalDescription(i), x + 12, y + 22);
     ctx.textBaseline = "alphabetic";
   }
-  statusEl.textContent = `Card · ${fns.medalsLine()}`;
+  statusEl.textContent = (isTW ? `${fns.medalsLine()}` : `Card · ${fns.medalsLine()}`);
 }
 
 function drawCardProgress() {
@@ -275,11 +275,25 @@ function drawCardProgress() {
   ctx.font = "13px monospace";
   ctx.fillText(fns.mistakesLine(), TP.cx, 316);
 
-  statusEl.textContent = `Card · ${fns.levelLine()}`;
+  statusEl.textContent = (isTW ? `成長紀錄 · ${fns.levelLine()}` : `Card · ${fns.levelLine()}`);
 }
 
 function cardTap(x, y) {
-  if (cardPage === 0 && y >= 320 && y <= 344) {
+  if (cardPage === 0 && ((y >= 320 && y <= 344) || (isTW && y >= 20 && y <= 70))) {
+    if (isTW) {
+      // Use the phone's IME. Pet::rename stores UTF-8 in a fixed byte buffer.
+      const current = fns.hasNick() ? fns.name() : "";
+      const input = window.prompt("幫寶可夢取個暱稱（最多 7 個中文字，留空可恢復原名）", current);
+      if (input === null) return;
+      const name = input.trim().normalize("NFC");
+      if (new TextEncoder().encode(name).length > fns.nickCapacity()) {
+        window.alert("暱稱太長了，請少輸入幾個字。");
+        return;
+      }
+      Module.ccall("tp_rename", null, ["string"], [name]);
+      saveNow(Module);
+      return;
+    }
     // Start from the current nickname rather than blank, so a small fix
     // doesn't mean retyping the whole name.
     Module.ccall("tp_kb_set", null, ["string"], [fns.hasNick() !== 0 ? fns.name() : ""]);
@@ -375,12 +389,12 @@ function drawKeyboard() {
     ctx.textBaseline = "middle";
     ctx.font = "bold 16px monospace";
     const label = special
-      ? (i === slots - 2 ? "<-" : "OK")
+      ? (i === slots - 2 ? "<-" : (isTW ? "確定" : "OK"))
       : (kbKorean ? fns.kbJamoText(KB_JAMO[i]) : KB_KEYS[i]);
     ctx.fillText(label, x + (KB_W - 6) / 2, y + (kh - 6) / 2);
     ctx.textBaseline = "alphabetic";
   }
-  statusEl.textContent = `Rename · "${nameDraft}"`;
+  statusEl.textContent = (isTW ? `取暱稱 · 「${nameDraft}」` : `Rename · "${nameDraft}"`);
 }
 
 // The draft lives in the C++ automaton, not in JS, so an in-progress

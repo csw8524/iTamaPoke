@@ -278,7 +278,7 @@ const char *tp_battle_message() { return gMessage; }
 EMSCRIPTEN_KEEPALIVE
 const char *tp_battle_round_label() {
   static std::string out;
-  char buf[14];
+  char buf[32];
   snprintf(buf, sizeof(buf), T(S_ROUND_SHORT_FMT), gRun.round + 1);
   out = buf;
   return out.c_str();
@@ -289,7 +289,7 @@ const char *tp_battle_player_label() {
   static std::string out;
   Pet &pet = tp_battle_pet();
   const char *name = pet.nick[0] ? pet.nick : dexName(pet.speciesId);
-  char buf[28];
+  char buf[64];
   snprintf(buf, sizeof(buf), "%s Lv.%u", name, gPlayer.level);
   out = buf;
   return out.c_str();
@@ -297,7 +297,7 @@ const char *tp_battle_player_label() {
 EMSCRIPTEN_KEEPALIVE
 const char *tp_battle_enemy_label() {
   static std::string out;
-  char buf[28];
+  char buf[64];
   snprintf(buf, sizeof(buf), "%s Lv.%u", dexName(gDex), gLevel);
   out = buf;
   return out.c_str();
@@ -379,7 +379,7 @@ const char *tp_battle_rounds_line() {
 EMSCRIPTEN_KEEPALIVE
 const char *tp_battle_damage_line() {
   static std::string out;
-  char buf[28];
+  char buf[64];
   snprintf(buf, sizeof(buf), T(S_DAMAGE_FMT), gRun.playerDamageTotal, gRun.enemyDamageTotal);
   out = buf;
   return out.c_str();

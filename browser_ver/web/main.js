@@ -138,7 +138,7 @@ function drawPet(ink) {
     ctx.fillStyle = ink;
     ctx.fillText("?", TP.cx, TP.petGround - 100);
     ctx.font = "12px monospace";
-    ctx.fillText("(no sprite loaded for this species)", TP.cx, TP.petGround - 40);
+    ctx.fillText((isTW ? "尚未匯入這隻寶可夢的圖檔" : "(no sprite loaded for this species)"), TP.cx, TP.petGround - 40);
     return;
   }
   const act = spriteHas(currentSprite, petPose.act) ? petPose.act : TPAct.idle;
@@ -261,9 +261,44 @@ function drawReleaseDialog() {
   ctx.fillText(fns.noText(), RELEASE_NO.x + RELEASE_NO.w / 2, RELEASE_NO.y + 32);
 }
 
-// Same 8-slot picker as PetScreen.swift's langCodes/isDexKorean, kept in
-// the same order since it's also the raw index tp_set_language() expects.
-const LANG_CODES = ["ES", "EN", "FR", "DE", "IT", "PT", "KR", "kr"];
+// Picker slots are the bridge API, not the persisted C++ enum.
+const TW_SLOT = 8;
+const LANG_CODES = ["ES", "EN", "FR", "DE", "IT", "PT", "KR", "kr", "繁中"];
+const languagePicker = document.getElementById("language");
+const toolbarTW = {
+  spriteLoad: "匯入圖檔", dexEntryLoad: "匯入圖鑑文字", cryLoad: "匯入叫聲",
+  saveExport: "匯出存檔", saveImport: "匯入存檔", gameReset: "重新開始",
+};
+const toolbarEN = Object.fromEntries(Object.keys(toolbarTW).map(id => [id, document.getElementById(id).textContent]));
+let isTW = false;
+
+function syncLanguage() {
+  const slot = fns.language();
+  isTW = slot === TW_SLOT;
+  document.documentElement.lang = ["es", "en", "fr", "de", "it", "pt", "ko", "en", "zh-TW"][slot];
+  languagePicker.value = String(slot);
+  languagePicker.disabled = false;
+  for (const [id, text] of Object.entries(isTW ? toolbarTW : toolbarEN)) {
+    document.getElementById(id).textContent = text;
+  }
+  TYPE_NAMES = isTW ? TYPES_TW : TYPES_EN;
+  const build = document.querySelector('meta[name="tp-build"]').content;
+  document.getElementById("build").textContent = (isTW ? "版本 " : "build ") +
+    (build.startsWith("__") ? (isTW ? "本機" : "local") : build);
+}
+
+function selectLanguage(slot) {
+  Module.ccall("tp_set_language", null, ["number"], [slot]);
+  syncLanguage();
+  saveNow(Module);
+}
+
+languagePicker.addEventListener("change", () => selectLanguage(Number(languagePicker.value)));
+function cycleLanguage() {
+  const slot = fns.language();
+  // Make Taiwan Chinese one tap away from English.
+  selectLanguage(slot === 1 ? TW_SLOT : slot === TW_SLOT ? 2 : (slot + 1) % TW_SLOT);
+}
 const SND_PILL = { x: 34, y: 296, w: 96, h: 30 };
 const LANG_PILL = { x: 336, y: 296, w: 96, h: 30 };
 // Settings pill labels come from the string table (S_SND_OFF/VIB/FULL).
@@ -320,7 +355,7 @@ function drawSettings() {
   ctx.font = "13px monospace";
   ctx.fillText(fns.backHint(), TP.cx, 414);
 
-  statusEl.textContent = `Settings · sound ${SND_LABELS[soundMode]} · lang ${LANG_CODES[fns.language()]}`;
+  statusEl.textContent = (isTW ? `設定 · ${SND_LABELS[soundMode]} · 繁體中文（台灣）` : `Settings · sound ${SND_LABELS[soundMode]} · lang ${LANG_CODES[fns.language()]}`);
 }
 
 function settingsTap(x, y) {
@@ -331,8 +366,7 @@ function settingsTap(x, y) {
     return;
   }
   if (inRect(x, y, LANG_PILL)) {
-    const next = (fns.language() + 1) % LANG_CODES.length;
-    Module.ccall("tp_set_language", null, ["number"], [next]);
+    cycleLanguage();
     playSfx(0); // "tap"
     return;
   }
@@ -386,7 +420,7 @@ function drawGameMenu() {
     ctx.fillText(t.label(), t.x + t.w / 2, t.y + t.h / 2);
     ctx.textBaseline = "alphabetic";
   }
-  statusEl.textContent = "Play menu";
+  statusEl.textContent = (isTW ? "選擇小遊戲" : "Play menu");
 }
 
 function gameMenuTap(x, y) {
@@ -465,7 +499,7 @@ function drawBallGame(now) {
     drawGameOverCard(ink, BallGame.score, BallGame.newHigh, fns.gameHigh());
     gfxTextC(BallGame.score >= 10 ? fns.greatJoyText() : fns.plusJoyText(), 250, 2, ink);
     if (now >= BallGame.overUntil) { screen = "idle"; BallGame.running = false; }
-    statusEl.textContent = `Ball · game over · score ${BallGame.score}`;
+    statusEl.textContent = (isTW ? `玩球結束 · 得分 ${BallGame.score}` : `Ball · game over · score ${BallGame.score}`);
     return;
   }
 
@@ -512,7 +546,7 @@ function drawBallGame(now) {
   // renderBallGame: 16x16 at scale 3, centred on the ball's position.
   drawIcon(TPIcon.play, BallGame.ballX - 24, BallGame.ballY - 24, 3);
 
-  statusEl.textContent = `Ball · score ${BallGame.score} · misses ${BallGame.misses}/3`;
+  statusEl.textContent = (isTW ? `玩球 · 得分 ${BallGame.score} · 失誤 ${BallGame.misses}/3` : `Ball · score ${BallGame.score} · misses ${BallGame.misses}/3`);
 }
 
 // Ports renderCatchGame(): a target that shrinks its own patience bar,
@@ -525,7 +559,7 @@ function drawCatchGame(now) {
     drawGameOverCard(ink, g.score, g.newHigh, fns.catchHigh());
     gfxTextC(g.score >= 10 ? fns.greatJoyText() : fns.plusJoyText(), 250, 2, ink);
     if (now >= g.overUntil) screen = "idle";
-    statusEl.textContent = `Catch · game over · score ${g.score}`;
+    statusEl.textContent = (isTW ? `接接樂結束 · 得分 ${g.score}` : `Catch · game over · score ${g.score}`);
     return;
   }
 
@@ -551,7 +585,7 @@ function drawCatchGame(now) {
     ctx.beginPath(); ctx.arc(g.hitX, g.hitY, 42 + since / 8, 0, Math.PI * 2); ctx.stroke();
   }
 
-  statusEl.textContent = `Catch · score ${g.score} · misses ${g.misses}/3`;
+  statusEl.textContent = (isTW ? `接接樂 · 得分 ${g.score} · 失誤 ${g.misses}/3` : `Catch · score ${g.score} · misses ${g.misses}/3`);
 }
 
 // Ports renderMemoGame(): four pads, lighting during playback and flashing
@@ -563,7 +597,7 @@ function drawMemoGame(now) {
   if (g.overUntil !== 0) {
     drawGameOverCard(ink, g.rounds, g.newHigh, fns.memoHigh(), fns.defGainLine(g.gain || 0), rgb565(0x4C98));
     if (now >= g.overUntil) screen = "idle";
-    statusEl.textContent = `Memo · game over · rounds ${g.rounds}`;
+    statusEl.textContent = (isTW ? `記憶力挑戰結束 · 完成 ${g.rounds} 回合` : `Memo · game over · rounds ${g.rounds}`);
     return;
   }
 
@@ -605,7 +639,7 @@ function drawMemoGame(now) {
   const phaseColor = g.failUntil !== 0 ? UI.barBad : (g.showing ? UI.barWarn : UI.barOK);
   gfxTextC(phase, gfxTop(230 + 12, 2), 2, phaseColor);
 
-  statusEl.textContent = `Memo · round ${g.rounds + 1} · ${g.showing ? "playback" : "input"}`;
+  statusEl.textContent = (isTW ? `記憶力 · 第 ${g.rounds + 1} 回合 · ${g.showing ? "記住順序" : "換你了"}` : `Memo · round ${g.rounds + 1} · ${g.showing ? "playback" : "input"}`);
 }
 
 // Ports renderCleanGame(): dirt spots to scrub within a countdown.
@@ -616,7 +650,7 @@ function drawCleanGame(now) {
   if (g.overUntil !== 0) {
     drawGameOverCard(ink, g.score, g.newHigh, fns.cleanHigh(), fns.hygGainLine(g.gain || 0), UI.barOK);
     if (now >= g.overUntil) screen = "idle";
-    statusEl.textContent = `Clean · game over · score ${g.score}`;
+    statusEl.textContent = (isTW ? `大掃除結束 · 得分 ${g.score}` : `Clean · game over · score ${g.score}`);
     return;
   }
 
@@ -644,16 +678,17 @@ function drawCleanGame(now) {
     ctx.beginPath(); ctx.arc(g.hitX, g.hitY, 42 + since / 8, 0, Math.PI * 2); ctx.stroke();
   }
 
-  statusEl.textContent = `Clean · score ${g.score} · misses ${g.misses}/3`;
+  statusEl.textContent = (isTW ? `大掃除 · 得分 ${g.score} · 失誤 ${g.misses}/3` : `Clean · score ${g.score} · misses ${g.misses}/3`);
 }
 
 // Ports renderTypeGame(): the attacking type shown at top, three answer
 // rows, a countdown bar per question.
-// TPPet.mm's kTypeNames / TPTypeColor: deliberately English in every
-// language (upstream keeps them outside the string table), same colours.
-const TYPE_NAMES = ["", "NORMAL", "FIRE", "WATER", "ELEC", "GRASS", "ICE",
+const TYPES_TW = ["", "一般", "火", "水", "電", "草", "冰", "格鬥", "毒", "地面",
+  "飛行", "超能力", "蟲", "岩石", "幽靈", "龍", "惡", "鋼", "妖精"];
+const TYPES_EN = ["", "NORMAL", "FIRE", "WATER", "ELEC", "GRASS", "ICE",
   "FIGHT", "POISON", "GROUND", "FLY", "PSY", "BUG", "ROCK", "GHOST",
   "DRAGON", "DARK", "STEEL", "FAIRY"];
+let TYPE_NAMES = TYPES_EN;
 const TYPE_COLORS_565 = [0x8C4D, 0x8C4D, 0xEA87, 0x4C98, 0xBCA1, 0x3C49, 0x5D99, 0xA2A5,
   0x8A73, 0xB447, 0x8D7F, 0xD28F, 0x7CC4, 0x9407, 0x6B33, 0x5A5F, 0x5ACB, 0xA534, 0xF3B7];
 function typeColor565(t) { return TYPE_COLORS_565[t] || 0x8C4D; }
@@ -665,7 +700,7 @@ function drawTypeGame(now) {
   if (g.overUntil !== 0) {
     drawGameOverCard(ink, g.score, g.newHigh, fns.typeHigh(), fns.atkGainLine(g.gain || 0), UI.barBad);
     if (now >= g.overUntil) screen = "idle";
-    statusEl.textContent = `Type · game over · score ${g.score}`;
+    statusEl.textContent = (isTW ? `屬性挑戰結束 · 得分 ${g.score}` : `Type · game over · score ${g.score}`);
     return;
   }
 
@@ -692,7 +727,7 @@ function drawTypeGame(now) {
 
   drawTimeBar(392, 14, g.until > now ? g.until - now : 0, 4200);
 
-  statusEl.textContent = `Type · score ${g.score} · misses ${g.misses}/3`;
+  statusEl.textContent = (isTW ? `屬性挑戰 · 得分 ${g.score} · 失誤 ${g.misses}/3` : `Type · score ${g.score} · misses ${g.misses}/3`);
 }
 
 // Ports renderSack(): a swinging punching bag, tapped for ten seconds.
@@ -706,7 +741,7 @@ function drawSackGame(now) {
     if (newHigh && fns.sackHits() > 0) gfxTextC(fns.newRecordText(), 256, 2, UI.barWarn);
     else gfxTextC(fns.recordLine(fns.strengthHigh2()), 256, 2, ink);
     if (Module._tp_sack_over_until_reached(now)) screen = "card";
-    statusEl.textContent = `Sack · done · ${fns.sackHits()} hits`;
+    statusEl.textContent = (isTW ? `訓練結束 · 擊中 ${fns.sackHits()} 次` : `Sack · done · ${fns.sackHits()} hits`);
     return;
   }
 
@@ -730,7 +765,7 @@ function drawSackGame(now) {
   gfxTextC(fns.hitFastText(), 322, 2, ink);
   drawTimeBar(350, 16, fns.sackMsLeft(now | 0), 10000);
 
-  statusEl.textContent = `Sack · ${fns.sackHits()} hits`;
+  statusEl.textContent = (isTW ? `打沙包 · 擊中 ${fns.sackHits()} 次` : `Sack · ${fns.sackHits()} hits`);
 }
 
 // --- Starter picker --------------------------------------------------------
@@ -765,7 +800,7 @@ function drawStarterSelect() {
   ctx.fillText(`${LANG_CODES[fns.language()]} >`, l.x + l.w / 2, l.y + l.h / 2 + 5);
 
   const lang = fns.language();
-  const genLabel = (lang === 6 || lang === 7) ? `${starterPage + 1}세대` : `GEN ${starterPage + 1}`;
+  const genLabel = isTW ? `第${starterPage + 1}世代` : (lang === 6 || lang === 7) ? `${starterPage + 1}세대` : `GEN ${starterPage + 1}`;
   ctx.fillStyle = UI.track;
   ctx.font = "bold 18px monospace";
   ctx.fillText(genLabel, TP.cx, 98);
@@ -809,12 +844,12 @@ function drawStarterSelect() {
     }
   }
   ctx.textAlign = "center";
-  statusEl.textContent = "Choose your starter";
+  statusEl.textContent = (isTW ? "左右滑動切換世代，點選你的第一隻寶可夢" : "Choose your starter");
 }
 
 function starterTap(x, y) {
   if (inRect(x, y, STARTER_LANG_PILL)) {
-    Module.ccall("tp_set_language", null, ["number"], [(fns.language() + 1) % LANG_CODES.length]);
+    cycleLanguage();
     playSfx(0);
     return;
   }
@@ -931,7 +966,7 @@ function draw() {
     ctx.font = "bold 15px monospace";
     ctx.fillStyle = ink;
     ctx.fillText(fns.pokedexLine(), TP.cx, 356);
-    statusEl.textContent = `EGG · ${fns.eggMessage()}`;
+    statusEl.textContent = (isTW ? `孵蛋 · ${fns.eggMessage()}` : `EGG · ${fns.eggMessage()}`);
     return;
   }
 
@@ -999,8 +1034,9 @@ function draw() {
   Module._tp_battle_check_wild(wildEligible ? 1 : 0);
   if (choice === "none" && fns.wildPromptActive() !== 0) drawWildPrompt();
 
-  statusEl.textContent =
-    `${fns.name()} Lv${fns.level()} · FUL ${fns.fullness()} JOY ${fns.joy()} ` +
+  statusEl.textContent = isTW
+    ? `${fns.headerName()} · 飽足 ${fns.fullness()} 心情 ${fns.joy()} 體力 ${fns.energy()} 清潔 ${fns.hygiene()}${sleeping ? " · 睡覺中" : ""}`
+    : `${fns.name()} Lv${fns.level()} · FUL ${fns.fullness()} JOY ${fns.joy()} ` +
     `ENE ${fns.energy()} HYG ${fns.hygiene()}` + (sleeping ? " · sleeping" : "");
 }
 
@@ -1368,7 +1404,7 @@ spriteInput.addEventListener("change", async () => {
   const files = Array.from(spriteInput.files || []);
   spriteInput.value = "";
   if (files.length === 0) return;
-  spriteLoadBtn.textContent = "Loading…";
+  spriteLoadBtn.textContent = (isTW ? "匯入中…" : "Loading…");
   const n = await importSpriteFiles(files);
   spriteCache.clear(); // a re-picked file may replace one already parsed
   spriteLoading.clear(); // ...and an in-flight lookup must not block the refetch:
@@ -1378,8 +1414,8 @@ spriteInput.addEventListener("change", async () => {
   currentDex = 0;    // force ensureSprite() to re-fetch for the active species
   loadingDex = -1;   // ...including one it already (unsuccessfully) tried
   await refreshThumbs();   // thumbs.bin may have been among the picked files
-  spriteLoadBtn.textContent = n > 0 ? `Loaded ${n} file(s)` : "No p<dex>.bin / thumbs.bin found";
-  setTimeout(() => { spriteLoadBtn.textContent = "Load sprites…"; }, 2500);
+  spriteLoadBtn.textContent = n > 0 ? (isTW ? `已匯入 ${n} 個檔案` : `Loaded ${n} file(s)`) : (isTW ? "找不到圖檔" : "No p<dex>.bin / thumbs.bin found");
+  setTimeout(() => { spriteLoadBtn.textContent = (isTW ? toolbarTW : toolbarEN).spriteLoad; }, 2500);
 });
 
 // --- Dex entry text file picker -------------------------------------------
@@ -1393,10 +1429,10 @@ dexEntryInput.addEventListener("change", async () => {
   const files = Array.from(dexEntryInput.files || []);
   dexEntryInput.value = "";
   if (files.length === 0) return;
-  dexEntryLoadBtn.textContent = "Loading…";
+  dexEntryLoadBtn.textContent = (isTW ? "匯入中…" : "Loading…");
   const n = await importDexEntryFiles(files);
-  dexEntryLoadBtn.textContent = n > 0 ? `Loaded ${n} language(s)` : "No dex_entries_<lang>.txt found";
-  setTimeout(() => { dexEntryLoadBtn.textContent = "Load dex text…"; }, 2500);
+  dexEntryLoadBtn.textContent = n > 0 ? (isTW ? `已匯入 ${n} 種語言` : `Loaded ${n} language(s)`) : (isTW ? "找不到圖鑑文字" : "No dex_entries_<lang>.txt found");
+  setTimeout(() => { dexEntryLoadBtn.textContent = (isTW ? toolbarTW : toolbarEN).dexEntryLoad; }, 2500);
 });
 
 const cryLoadBtn = document.getElementById("cryLoad");
@@ -1406,10 +1442,10 @@ cryInput.addEventListener("change", async () => {
   const files = Array.from(cryInput.files || []);
   cryInput.value = "";
   if (files.length === 0) return;
-  cryLoadBtn.textContent = "Loading…";
+  cryLoadBtn.textContent = (isTW ? "匯入中…" : "Loading…");
   const n = await importCryFiles(files);
-  cryLoadBtn.textContent = n > 0 ? `Loaded ${n} cry file(s)` : "No psnd<dex>.m4a files found";
-  setTimeout(() => { cryLoadBtn.textContent = "Load cries…"; }, 2500);
+  cryLoadBtn.textContent = n > 0 ? (isTW ? `已匯入 ${n} 個叫聲` : `Loaded ${n} cry file(s)`) : (isTW ? "找不到叫聲檔" : "No psnd<dex>.m4a files found");
+  setTimeout(() => { cryLoadBtn.textContent = (isTW ? toolbarTW : toolbarEN).cryLoad; }, 2500);
 });
 
 // --- Save file: export / import / reset --------------------------------------
@@ -1431,7 +1467,7 @@ async function exportSaveFile() {
   const file = new File([blob], SAVE_FILE_NAME, { type: "application/octet-stream" });
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({ files: [file], title: "iTamaPoke save" });
+      await navigator.share({ files: [file], title: (isTW ? "iTamaPoke 存檔" : "iTamaPoke save") });
       return;
     }
   } catch (e) {
@@ -1455,15 +1491,15 @@ saveInput.addEventListener("change", async () => {
   if (!f) return;
   const bytes = new Uint8Array(await f.arrayBuffer());
   // Same sanity check tp_import_state does: a 4-byte entry count first.
-  if (bytes.length < 4) { alert("Not an iTamaPoke save file."); return; }
-  if (!confirm("Replace the current creature with this save file?")) return;
+  if (bytes.length < 4) { alert((isTW ? "這不是有效的 iTamaPoke 存檔。" : "Not an iTamaPoke save file.")); return; }
+  if (!confirm((isTW ? "要用這份存檔覆蓋目前的遊戲進度嗎？" : "Replace the current creature with this save file?"))) return;
   await writeSave(bytes);
   window.location.reload();   // the core reads the store before its first tick
 });
 
 document.getElementById("gameReset").addEventListener("click", async () => {
-  if (!confirm("Start over with a new egg? The current creature, level and Pokédex are erased. Sprites stay.")) return;
-  if (!confirm("Really erase the save? This cannot be undone.")) return;
+  if (!confirm((isTW ? "要從一顆新蛋重新開始嗎？目前的寶可夢、等級和圖鑑進度都會清除，已匯入的圖檔會保留。" : "Start over with a new egg? The current creature, level and Pokédex are erased. Sprites stay."))) return;
+  if (!confirm((isTW ? "確定要刪除存檔嗎？刪除後就無法復原。" : "Really erase the save? This cannot be undone."))) return;
   try {
     const db = await openDb();
     await new Promise((resolve, reject) => {
@@ -1543,6 +1579,7 @@ createTPCore({
     dexRegistered: mod.cwrap("tp_dex_registered", "number", ["number"]),
     dexCaught: mod.cwrap("tp_dex_caught", "number", ["number"]),
     dexShiny: mod.cwrap("tp_dex_shiny", "number", ["number"]),
+    twDexNotes: mod.cwrap("tp_tw_dex_notes", "string", ["number"]),
     dexName: mod.cwrap("tp_dex_name", "string", ["number"]),
     dexType1: mod.cwrap("tp_dex_type1", "number", ["number"]),
     dexType2: mod.cwrap("tp_dex_type2", "number", ["number"]),
@@ -1767,6 +1804,10 @@ createTPCore({
   // Periodic autosave, plus on tab hide/close -- pagehide fires reliably on
   // both a real close and a background/app-switch on mobile Safari, unlike
   // beforeunload.
+  // tp_tick restores saved preferences on its first call.
+  mod._tp_tick(performance.now() | 0);
+  if (!existing && prefersTW) mod._tp_set_language(TW_SLOT);
+  syncLanguage();
   setInterval(() => saveNow(mod), 15000);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") saveNow(mod);
@@ -1799,7 +1840,7 @@ createTPCore({
     try {
       draw();
     } catch (e) {
-      statusEl.textContent = "error: " + (e && e.message ? e.message : e);
+      statusEl.textContent = errorLabel() + (e && e.message ? e.message : e);
       console.error(e);
     }
     requestAnimationFrame(frame);

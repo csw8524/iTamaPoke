@@ -201,8 +201,8 @@ function drawBattle(now) {
   }
 
   statusEl.textContent = resolved
-    ? `Battle · ${fns.battlePlayerWon() ? "won" : "lost"}`
-    : `Battle · round ${fns.battleRound() + 1} · HP ${fns.battlePlayerHp()}/${fns.battlePlayerMaxHp()}`;
+    ? (isTW ? `對戰 · ${fns.battlePlayerWon() ? "獲勝" : "落敗"}` : `Battle · ${fns.battlePlayerWon() ? "won" : "lost"}`)
+    : (isTW ? `對戰 · 第 ${fns.battleRound() + 1} 回合 · HP ${fns.battlePlayerHp()}/${fns.battlePlayerMaxHp()}` : `Battle · round ${fns.battleRound() + 1} · HP ${fns.battlePlayerHp()}/${fns.battlePlayerMaxHp()}`);
 }
 
 function battleTap(x, y) {

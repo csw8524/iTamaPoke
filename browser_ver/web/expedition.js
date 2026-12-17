@@ -45,7 +45,7 @@ function drawCardDaily() {
   ctx.font = "13px monospace";
   ctx.fillText(fns.dailyRewardLine(), TP.cx, 310);
 
-  statusEl.textContent = `Card · Daily · ${done}/${count}`;
+  statusEl.textContent = (isTW ? `每日任務 · 已完成 ${done}/${count}` : `Card · Daily · ${done}/${count}`);
 }
 
 let boxPage = 0;
@@ -88,7 +88,7 @@ function drawCardBox() {
     ctx.font = "13px monospace";
     ctx.fillText(fns.noCatchesText(), TP.cx, 164);
     drawBoxPager(pages);
-    statusEl.textContent = `Card · Box · empty`;
+    statusEl.textContent = (isTW ? `寶可夢盒子 · 目前是空的` : `Card · Box · empty`);
     return;
   }
 
@@ -116,7 +116,7 @@ function drawCardBox() {
   }
 
   drawBoxPager(pages);
-  statusEl.textContent = `Card · Box · page ${boxPage + 1}/${pages}`;
+  statusEl.textContent = (isTW ? `寶可夢盒子 · 第 ${boxPage + 1}/${pages} 頁` : `Card · Box · page ${boxPage + 1}/${pages}`);
 }
 
 function drawBoxPager(pages) {
@@ -204,7 +204,7 @@ function drawCardExpedition() {
 
   if (expeditionTrainChoiceOpen) drawExpeditionTrainChoice();
 
-  statusEl.textContent = `Card · Expedition`;
+  statusEl.textContent = (isTW ? `探險` : `Card · Expedition`);
 }
 
 function drawExpeditionItem(x, y, index) {

@@ -238,7 +238,7 @@ const char *tp_expedition_cost_label(int i) {
   static std::string out;
   if (i < 0 || i > 2) return "";
   char buf[16];
-  snprintf(buf, sizeof(buf), "-%u ENE", Pet::expeditionEnergyCost(kExpMinutes[i]));
+  snprintf(buf, sizeof(buf), gLang == LANG_ZH_TW ? "體力 -%u" : "-%u ENE", Pet::expeditionEnergyCost(kExpMinutes[i]));
   out = buf;
   return out.c_str();
 }
@@ -312,7 +312,7 @@ const char *tp_expedition_hud_label() {
   if (state == 1) {
     uint32_t now = nowEpoch();
     uint32_t left = (pet.expeditionEndEpoch > now ? pet.expeditionEndEpoch - now + 59UL : 0) / 60UL;
-    snprintf(buf, sizeof(buf), "%s %lum", T(S_EXP_HUD_TOUR), (unsigned long)left);
+    snprintf(buf, sizeof(buf), gLang == LANG_ZH_TW ? "%s %lu 分" : "%s %lum", T(S_EXP_HUD_TOUR), (unsigned long)left);
     out = buf;
   } else if (state == 2) {
     out = T(S_EXP_READY);

@@ -103,7 +103,7 @@ function drawDexGrid() {
   // Korean UIs title the gallery 도감, everything else keeps POKEDEX -- the
   // same one-off PetScreen.swift makes (no StrId exists for it upstream).
   const lang = fns.language();
-  ctx.fillText(lang === 6 || lang === 7 ? "도감" : "POKEDEX", TP.cx, 30);
+  ctx.fillText(lang === 6 || lang === 7 ? "도감" : (isTW ? "寶可夢圖鑑" : "POKEDEX"), TP.cx, 30);
   ctx.font = "15px monospace";
   ctx.fillText(`${fns.raisedCaughtLine()}  /${fns.dexCount()}`, TP.cx, 54);
 
@@ -165,7 +165,7 @@ function drawDexGrid() {
       } else if (caught && !registered) {
         ctx.fillStyle = UI.barWarn;
         ctx.font = "bold 12px monospace";
-        ctx.fillText("C", x + 54, y + 13);
+        ctx.fillText((isTW ? "捕" : "C"), x + 54, y + 13);
       }
     }
   }
@@ -181,9 +181,9 @@ function drawDexGrid() {
   }
   ctx.fillStyle = UI.track;
   ctx.font = "15px monospace";
-  ctx.fillText("< prev · next >  ·  tap a tile", TP.cx, 456);
+  ctx.fillText((isTW ? "左右滑動翻頁 · 點選格子查看資料" : "< prev · next >  ·  tap a tile"), TP.cx, 456);
 
-  statusEl.textContent = `Dex · page ${dexPage + 1}/${pages} · filter ${DEX_FILTER_PILLS[dexFilter].label()}`;
+  statusEl.textContent = (isTW ? `圖鑑 · 第 ${dexPage + 1}/${pages} 頁 · ${DEX_FILTER_PILLS[dexFilter].label()}` : `Dex · page ${dexPage + 1}/${pages} · filter ${DEX_FILTER_PILLS[dexFilter].label()}`);
 }
 
 function drawDexDetail() {
@@ -200,7 +200,7 @@ function drawDexDetail() {
   ctx.fillStyle = UI.white;
   ctx.textAlign = "center";
   ctx.font = "bold 22px monospace";
-  ctx.fillText("POKeDEX", TP.cx, 40);
+  ctx.fillText((isTW ? "寶可夢圖鑑" : "POKeDEX"), TP.cx, 40);
 
   ctx.fillStyle = UI.track;
   ctx.font = "15px monospace";
@@ -280,7 +280,7 @@ function drawDexDetail() {
   ctx.font = "15px monospace";
   ctx.fillText(fns.detailBackText(), TP.cx, 424);
 
-  statusEl.textContent = `Dex detail · #${dex} ${known ? fns.dexName(dex) : "???"}`;
+  statusEl.textContent = (isTW ? `圖鑑 · #${dex} ${known ? fns.dexName(dex) : "???"}` : `Dex detail · #${dex} ${known ? fns.dexName(dex) : "???"}`);
 }
 
 // Port of PetScreen.swift's drawCryButton/cryButtonRect: a capsule that
@@ -335,11 +335,7 @@ function drawCryButton(dex) {
   }
 }
 
-// Port of drawDexEntry(): a bordered text box, shrink-and-wrap. Simplified
-// from TPDexEntryText.wrap's real-width/character-mode wrapping to plain
-// canvas measureText word-wrap -- good enough for the Latin-script text the
-// picked entry files actually contain (PokeAPI's "ko" text wraps oddly as a
-// result, same caveat the file-picker note below calls out).
+// Wrap Chinese at character boundaries and preserve Latin words.
 function drawDexEntryPage(dex, known) {
   const x = 50, y = 146, w = 366, h = 236;
   ctx.fillStyle = UI.white;
@@ -352,21 +348,22 @@ function drawDexEntryPage(dex, known) {
     ctx.fillStyle = UI.track;
     ctx.textAlign = "center";
     ctx.font = "15px monospace";
-    ctx.fillText(known ? "NO DEX ENTRY" : "???", TP.cx, y + h / 2 + 5);
+    ctx.fillText(known ? (isTW ? "尚無圖鑑資料" : "NO DEX ENTRY") : "???", TP.cx, y + h / 2 + 5);
     return;
   }
 
   const pad = 14, usableW = w - 2 * pad;
   ctx.font = "15px monospace";
   ctx.textAlign = "left";
-  const words = text.split(" ");
+  const cjk = /[\u3400-\u9fff]/u.test(text);
+  const words = cjk ? text.match(/[a-zA-Z0-9.]+|./gu) : text.split(" ");
   const lines = [];
   let line = "";
   for (const word of words) {
-    const candidate = line ? line + " " + word : word;
+    const candidate = line ? line + (cjk ? "" : " ") + word : word;
     if (ctx.measureText(candidate).width <= usableW) { line = candidate; continue; }
     if (line) lines.push(line);
-    line = word;
+    line = word.trimStart();
   }
   if (line) lines.push(line);
 

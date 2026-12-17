@@ -7,9 +7,8 @@
 const DEXENTRY_DB = "itamapoke-dexentries";
 const DEXENTRY_STORE = "text";
 
-// Same 8-slot -> PokeAPI language code mapping as TPDexEntryText's
-// langCodeForSlot -- slots 6 ("KR") and 7 ("kr") both read Korean text.
-const DEXENTRY_LANG_FOR_SLOT = ["es", "en", "fr", "de", "it", "pt", "ko", "ko"];
+// Slots 6 and 7 both use Korean entries. Slot 8 uses Taiwan Chinese.
+const DEXENTRY_LANG_FOR_SLOT = ["es", "en", "fr", "de", "it", "pt", "ko", "ko", "zh"];
 
 let dexEntryCache = {}; // langCode -> { dex: text }
 
@@ -41,9 +40,9 @@ function parseDexEntryText(raw) {
 async function importDexEntryFiles(files) {
   const entries = [];
   for (const f of files) {
-    const m = /^dex_entries_([a-z]{2})\.txt$/i.exec(f.name);
+    const m = /^dex_entries_(zh(?:[-_](?:tw|hant))?|[a-z]{2})\.txt$/i.exec(f.name);
     if (!m) continue;
-    const lang = m[1].toLowerCase();
+    const lang = m[1].toLowerCase().split(/[-_]/)[0];
     const text = await f.text();
     entries.push([lang, text]);
   }
@@ -88,5 +87,5 @@ function dexEntryFor(dex) {
   const lang = DEXENTRY_LANG_FOR_SLOT[fns.language()] || "en";
   const table = dexEntryCache[lang];
   if (!table) { loadDexEntryLang(lang); return null; }
-  return table[dex] || null;
+  return table[dex] || (lang === "zh" ? fns.twDexNotes(dex) : null);
 }

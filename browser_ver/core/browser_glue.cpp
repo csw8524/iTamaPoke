@@ -127,7 +127,7 @@ EMSCRIPTEN_KEEPALIVE int tp_level() { return gPet.level(); }
 EMSCRIPTEN_KEEPALIVE
 const char *tp_name() {
   static std::string out;
-  if (gPet.isEgg()) { out = "EGG"; return out.c_str(); }
+  if (gPet.isEgg()) { out = T(S_EGG_HDR); return out.c_str(); }
   out = gPet.nick[0] ? gPet.nick : dexName(gPet.speciesId);
   return out.c_str();
 }
@@ -175,7 +175,7 @@ EMSCRIPTEN_KEEPALIVE const char *tp_lang_label() { return T(S_LANG_LABEL); }
 // Pokédex grid header: "R:x C:y" (TPPet.mm's raisedCaughtLine).
 EMSCRIPTEN_KEEPALIVE
 const char *tp_raised_caught_line() {
-  static std::string out; char buf[32];
+  static std::string out; char buf[48];
   snprintf(buf, sizeof(buf), T(S_RAISED_CAUGHT_FMT), (unsigned)gPet.registeredCount(), (unsigned)gPet.caughtCount());
   out = buf; return out.c_str();
 }
@@ -428,6 +428,25 @@ int tp_type_effect_pct(int attacker, int defender) {
 // -- not ported yet, see roadmap): this is name/number/type/obtained-via
 // only, same data Pet::isRegistered/isCaught and DEX_TBL already carry.
 
+// Local field notes for zh-TW when the player has not imported a description.
+EMSCRIPTEN_KEEPALIVE const char *tp_tw_dex_notes(int dex) {
+  if (dex < 1 || dex > DEX_COUNT) return "";
+  const auto &d = DEX_TBL[dex];
+  static std::string notes;
+  char line[192];
+  snprintf(line, sizeof(line), "基礎能力值：HP %u、攻擊 %u、防禦 %u、速度 %u。", d.bHp, d.bAtk, d.bDef, d.bSpe);
+  notes = line;
+  if (!d.evolvesTo) {
+    notes += "在這款遊戲中不會再進化。";
+  } else {
+    const char *next = dex == DEX_EEVEE ? "水伊布、雷伊布或火伊布" : dexName(d.evolvesTo);
+    snprintf(line, sizeof(line), "最早可在 %u 級進化成%s。", d.evolveLevel, next);
+    notes += line;
+    notes += "照顧失誤會延後進化。進化時必須醒著，且四項狀態都要達到 40。";
+  }
+  return notes.c_str();
+}
+
 EMSCRIPTEN_KEEPALIVE int tp_dex_count() { return DEX_COUNT; }
 EMSCRIPTEN_KEEPALIVE int tp_dex_registered(int dex) { return gPet.isRegistered((int16_t)dex) ? 1 : 0; }
 EMSCRIPTEN_KEEPALIVE int tp_dex_caught(int dex) { return gPet.isCaught((int16_t)dex) ? 1 : 0; }
@@ -450,12 +469,8 @@ EMSCRIPTEN_KEEPALIVE int tp_dex_type2(int dex) {
 
 // --- Settings screen -----------------------------------------------------
 //
-// Language: mirrors TPPet.mm's TPSetLanguage()/TPLanguage() exactly (same
-// 8-slot UI index -- 0-5 plain languages, 6 "KR" full Korean, 7 "kr"
-// species-names-only) rather than exposing i18n.h's Lang/gDexNamesKorean
-// directly, so web/main.js's settings screen can reuse the same langCodes
-// table PetScreen.swift's does.
-
+// Keep legacy picker slots intact. Slot 7 is English with Korean names,
+// so the new language has UI index 8 and a separate persisted enum value.
 EMSCRIPTEN_KEEPALIVE
 void tp_set_language(uint8_t lang) {
   if (lang <= 5) {
@@ -467,11 +482,15 @@ void tp_set_language(uint8_t lang) {
   } else if (lang == 7) {
     setDexNamesKorean(true);
     setLang(LANG_EN);
+  } else if (lang == 8) {
+    setDexNamesKorean(false);
+    setLang(LANG_ZH_TW);
   }
 }
 
 EMSCRIPTEN_KEEPALIVE
 uint8_t tp_language() {
+  if (gLang == LANG_ZH_TW) return 8;
   if (gLang == LANG_KO) return 6;
   if (gDexNamesKorean) return 7;
   return (uint8_t)gLang;

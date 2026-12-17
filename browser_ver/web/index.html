@@ -33,7 +33,7 @@
   }
   canvas {
     touch-action: none; image-rendering: pixelated;
-    width: min(100vw, calc(100vh - 110px), 466px); height: auto; aspect-ratio: 1;
+    width: min(100vw, calc(100vh - 168px), 466px); height: auto; aspect-ratio: 1;
   }
   #status {
     font: 11px/1.4 -apple-system, system-ui, sans-serif; color: #8a93a6;
@@ -43,6 +43,9 @@
     font: 10px -apple-system, system-ui, sans-serif; color: #4a5163;
     text-align: center; pointer-events: none;
   }
+  footer { display: flex; align-items: center; gap: 12px; }
+  #language { color-scheme: dark; min-height: 34px; font-size: 14px; padding: 4px 8px; }
+  :lang(zh-TW) .tool { font-weight: 500; font-size: 14px; }
   #toolbar {
     display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
     width: min(100vw - 16px, 466px); padding: 6px 0 0;
@@ -72,18 +75,34 @@
 <input id="saveInput" type="file" accept=".tpsave,.bin,application/octet-stream">
 <canvas id="tp" width="466" height="466"></canvas>
 <div id="status">loading…</div>
-<div id="build"></div>
+<footer>
+  <select id="language" class="tool" aria-label="Language / 語言" disabled>
+    <option value="8" lang="zh-TW">繁體中文（台灣）</option>
+    <option value="1" selected>English</option>
+    <option value="0">Español</option>
+    <option value="2">Français</option>
+    <option value="3">Deutsch</option>
+    <option value="4">Italiano</option>
+    <option value="5">Português</option>
+    <option value="6">한국어</option>
+    <option value="7">English + 한국어</option>
+  </select>
+  <div id="build"></div>
+</footer>
 <script>
+const prefersTW = /^zh-(TW|Hant)(-|$)/i.test(navigator.language);
+if (prefersTW) document.getElementById("status").textContent = "載入中…";
+function errorLabel() { return document.documentElement.lang === "zh-TW" || (document.getElementById("language").disabled && prefersTW) ? "發生錯誤：" : "error: "; }
 // Surface any startup failure in the status line instead of a silent
 // "loading…" -- on a phone there is no console to look at.
 window.addEventListener("error", (e) => {
   const s = document.getElementById("status");
-  if (s) s.textContent = "error: " + (e.message || e.error || "unknown") + (e.filename ? " @ " + e.filename.split("/").pop() + ":" + e.lineno : "");
+  if (s) s.textContent = errorLabel() + (e.message || e.error || "unknown") + (e.filename ? " @ " + e.filename.split("/").pop() + ":" + e.lineno : "");
 });
 window.addEventListener("unhandledrejection", (e) => {
   const s = document.getElementById("status");
   const r = e.reason;
-  if (s) s.textContent = "error: " + (r && (r.message || r.toString())) ;
+  if (s) s.textContent = errorLabel() + (r && (r.message || r.toString())) ;
 });
 </script>
 <script src="tp_core.js"></script>
@@ -110,17 +129,6 @@ window.addEventListener("unhandledrejection", (e) => {
 // very first launch the worker installs a few seconds in, and reloading
 // then threw away whatever the player had just done (the starter pick
 // was the visible casualty -- it hadn't reached IndexedDB yet).
-{
-  // The placeholder is only ever replaced by the deploy workflow, so an
-  // id still wrapped in underscores means this is an unstamped local copy.
-  // Tested for by shape rather than by literal: writing the placeholder
-  // out here would make sed replace this comparison too, and every deploy
-  // would then report itself as local.
-  const b = document.querySelector('meta[name="tp-build"]');
-  const id = b ? b.content : "";
-  const stamped = id && !/^__.*__$/.test(id);
-  document.getElementById("build").textContent = stamped ? `build ${id}` : "build: local";
-}
 if ("serviceWorker" in navigator) {
   // Was this launch already controlled by a worker? If not, this is a first
   // install and the reload below must not fire -- it used to, and threw
