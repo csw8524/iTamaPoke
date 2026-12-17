@@ -1286,7 +1286,7 @@ function checkHold(now) {
 }
 
 canvas.addEventListener("pointerdown", (e) => {
-  if (!Module) return;
+  if (!Module || gamePaused || replacingSave) return;
   dragStart = toScreenSpace(e.clientX, e.clientY);
   dragNow = dragStart;
   dragStartAt = performance.now();
@@ -1337,36 +1337,62 @@ function openDb() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = () => req.result.createObjectStore(STORE_NAME);
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => { if (db === saveDb) saveDb = null; };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
   });
 }
 
+// Use the same database, key and byte format. Keep one connection so a
+// pagehide can start its transaction synchronously. Same-store read/write
+// transactions run in order, including a final import or reset.
+let saveDb;
+let lastSaved;
+let replacingSave = false;
+let gamePaused = true;
+let pendingRestart = false;
+
 async function loadSave() {
-  try {
-    const db = await openDb();
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readonly");
-      const req = tx.objectStore(STORE_NAME).get(SAVE_KEY);
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => reject(req.error);
-    });
-  } catch (e) {
-    console.warn("[save] load failed, starting fresh:", e);
-    return null;
-  }
+  saveDb = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = saveDb.transaction(STORE_NAME, "readonly");
+    const req = tx.objectStore(STORE_NAME).get(SAVE_KEY);
+    tx.oncomplete = () => {
+      lastSaved = req.result;
+      resolve(lastSaved);
+    };
+    tx.onabort = () => reject(tx.error);
+  });
 }
 
 async function writeSave(bytes) {
   try {
-    const db = await openDb();
+    // WebKit may close the underlying connection while suspended.
+    if (!saveDb) saveDb = await openDb();
     await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).put(bytes, SAVE_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      const tx = saveDb.transaction(STORE_NAME, "readwrite");
+      const store = tx.objectStore(STORE_NAME);
+      const read = store.get(SAVE_KEY);
+      // Queue the write before yielding to WebKit on hide. Aborting the
+      // transaction in the read callback also rolls back this write.
+      if (bytes) store.put(bytes, SAVE_KEY);
+      else store.delete(SAVE_KEY);
+      read.onsuccess = () => {
+        // A stale tab must not overwrite another tab's more recent progress.
+        const current = read.result;
+        if (current !== lastSaved && (!current || !lastSaved ||
+            current.length !== lastSaved.length || !current.every((v, i) => v === lastSaved[i]))) {
+          tx.abort();
+        }
+      };
+      tx.oncomplete = () => { lastSaved = bytes; resolve(); };
+      tx.onabort = () => reject(tx.error || new Error("Save changed in another window"));
     });
   } catch (e) {
+    if (e?.name === "InvalidStateError") saveDb = null;
     console.warn("[save] write failed:", e);
     return false;
   }
@@ -1383,16 +1409,80 @@ function exportStateBytes(mod) {
   return mod.HEAPU8.slice(ptr, ptr + len);
 }
 
-function importStateBytes(mod, bytes) {
+function readStateBytes(mod, bytes, validateOnly = false) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 4) return false;
   const ptr = mod._malloc(bytes.length);
-  mod.HEAPU8.set(bytes, ptr);
-  mod.ccall("tp_import_state", null, ["number", "number"], [ptr, bytes.length]);
-  mod._free(ptr);
+  if (!ptr) return false;
+  try {
+    mod.HEAPU8.set(bytes, ptr);
+    const read = validateOnly ? mod._tp_validate_state : mod._tp_import_state;
+    return !!read(ptr, bytes.length);
+  } finally {
+    mod._free(ptr);
+  }
 }
 
 async function saveNow(mod) {
-  if (!mod) return;   // cleared by "Reset game…" while the page unloads
-  return writeSave(exportStateBytes(mod));
+  if (!mod || mod !== Module || replacingSave) return false;
+  const saved = await writeSave(exportStateBytes(mod));
+  if (!saved) {
+    renderUpdateStatus("saveFailed");
+    document.getElementById("build").textContent = isTW
+      ? "存檔失敗，請先匯出備份" : "Save failed. Export a backup.";
+  } else if (updateState === "saveFailed" && !pendingRestart) {
+    renderUpdateStatus("");
+    syncLanguage();
+  }
+  return saved;
+}
+
+// The first hide captures one immutable checkpoint. Neither a duplicate
+// pagehide nor a queued interval may move the offline start time forward.
+function startLifecycle(mod, frame) {
+  let raf = null, timer = null;
+  function step() {
+    if (gamePaused) return;
+    if (document.hidden) { suspend(); return; }
+    // Sample the same monotonic clock as boot/suspend/resume. A queued rAF
+    // timestamp may predate resume and underflow the core's uint32_t delta.
+    if (!replacingSave) frame(performance.now());
+    raf = requestAnimationFrame(step);
+  }
+  function run() {
+    gamePaused = false;
+    raf = requestAnimationFrame(step);
+    timer = setInterval(() => {
+      if (!gamePaused && !document.hidden && !replacingSave) saveNow(mod);
+    }, 15000);
+  }
+  function suspend() {
+    if (gamePaused) return;
+    gamePaused = true;
+    cancelAnimationFrame(raf);
+    clearInterval(timer);
+    dragStart = dragNow = null;
+    mod._tp_suspend(performance.now() | 0);
+    saveNow(mod);
+  }
+  function resume() {
+    if (!gamePaused || document.hidden) return;
+    lastFrameT = performance.now();
+    mod._tp_resume(lastFrameT | 0);
+    run();
+    if (pendingRestart) restartForUpdate();
+    else saveNow(mod);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) suspend();
+    else { resume(); checkForUpdate(); }
+  });
+  window.addEventListener("pagehide", suspend);
+  window.addEventListener("pageshow", resume);
+  // Focus alone is not a lifecycle transition (e.g. the file picker).
+  window.addEventListener("focus", resume);
+  run();
+  if (document.hidden) suspend();
+  else if (pendingRestart) restartForUpdate();
 }
 
 // --- PWA updates ----------------------------------------------------------
@@ -1424,7 +1514,9 @@ let workers;
 try { workers = navigator.serviceWorker; } catch (e) { console.warn("[update]", e); }
 let controller = workers?.controller;
 async function restartForUpdate() {
-  if (updateState === "restarting") return;
+  if (updateState === "restarting" || replacingSave) return;
+  pendingRestart = true;
+  if (gamePaused || document.hidden) return;
   renderUpdateStatus("restarting");
   if (Module && !languagePicker.disabled && (await saveNow(Module)) === false) {
     renderUpdateStatus("saveFailed");
@@ -1437,8 +1529,9 @@ let registration;
 async function checkForUpdate(manual = false) {
   if (updateButton.disabled) return;
   if (updateState === "saveFailed") {
-    if (manual) await restartForUpdate();
-    return;
+    if (!manual) return;
+    if (pendingRestart) return restartForUpdate();
+    if (!(await saveNow(Module))) return;
   }
   if (!workers) return renderUpdateStatus("unsupported");
   if (navigator.onLine === false) return renderUpdateStatus("offline");
@@ -1472,9 +1565,6 @@ workers?.addEventListener("controllerchange", () => {
   if (previous && controller && previous !== controller) restartForUpdate();
 });
 updateButton.addEventListener("click", () => checkForUpdate(true));
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") checkForUpdate();
-});
 checkForUpdate();
 
 // --- Sprite file picker ---------------------------------------------------
@@ -1545,7 +1635,7 @@ cryInput.addEventListener("change", async () => {
 const SAVE_FILE_NAME = "iTamaPoke-save.tpsave";
 
 async function exportSaveFile() {
-  if (!Module) return;
+  if (!Module || replacingSave) return;
   const bytes = exportStateBytes(Module);
   await writeSave(bytes);
   const blob = new Blob([bytes], { type: "application/octet-stream" });
@@ -1575,32 +1665,28 @@ saveInput.addEventListener("change", async () => {
   saveInput.value = "";
   if (!f) return;
   const bytes = new Uint8Array(await f.arrayBuffer());
-  // Same sanity check tp_import_state does: a 4-byte entry count first.
-  if (bytes.length < 4) { alert((isTW ? "這不是有效的 iTamaPoke 存檔。" : "Not an iTamaPoke save file.")); return; }
+  if (!Module || replacingSave) return;
+  if (!readStateBytes(Module, bytes, true)) { alert((isTW ? "這不是有效的 iTamaPoke 存檔。" : "Not an iTamaPoke save file.")); return; }
   if (!confirm((isTW ? "要用這份存檔覆蓋目前的遊戲進度嗎？" : "Replace the current creature with this save file?"))) return;
-  await writeSave(bytes);
-  window.location.reload();   // the core reads the store before its first tick
+  await replaceSave(bytes);
 });
 
 document.getElementById("gameReset").addEventListener("click", async () => {
   if (!confirm((isTW ? "要從一顆新蛋重新開始嗎？目前的寶可夢、等級和圖鑑進度都會清除，已匯入的圖檔會保留。" : "Start over with a new egg? The current creature, level and Pokédex are erased. Sprites stay."))) return;
   if (!confirm((isTW ? "確定要刪除存檔嗎？刪除後就無法復原。" : "Really erase the save? This cannot be undone."))) return;
-  try {
-    const db = await openDb();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).delete(SAVE_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch (e) {
-    console.warn("[save] reset failed:", e);
-  }
-  // Stop the periodic autosave from writing the old state back before the
-  // page has gone away.
-  Module = null;
-  window.location.reload();
+  await replaceSave(null);
 });
+
+async function replaceSave(bytes) {
+  if (!Module || replacingSave) return;
+  replacingSave = true;
+  if (await writeSave(bytes)) {
+    window.location.reload();
+    return;
+  }
+  replacingSave = false;
+  alert(isTW ? "寫入失敗，已保留原存檔。" : "Could not write. Original save kept.");
+}
 
 loadSoundMode();
 // Which species have a cry installed, so the dex detail's play control knows
@@ -1612,7 +1698,6 @@ refreshThumbs();
 createTPCore({
   onSfx(id) { playSfx(id); },
 }).then(async (mod) => {
-  Module = mod;
   fns = {
     isEgg: mod.cwrap("tp_is_egg", "number", []),
     speciesId: mod.cwrap("tp_species_id", "number", []),
@@ -1878,26 +1963,28 @@ createTPCore({
   };
   mod.ccall("tp_seed_random", null, ["number"], [Date.now() & 0xffffffff]);
 
-  const existing = await loadSave();
-  if (existing) {
-    importStateBytes(mod, existing);
-    console.log("[save] loaded", existing.length, "bytes from IndexedDB");
-  } else {
-    console.log("[save] no existing save -- starting fresh");
+  let existing;
+  try {
+    existing = await loadSave();
+    if (existing !== undefined && !readStateBytes(mod, existing)) {
+      throw new Error("Invalid save");
+    }
+  } catch (e) {
+    // A failed read is not a new game. Never start the autosaver on defaults.
+    console.error("[save] load failed:", e);
+    const retry = document.createElement("button");
+    retry.className = "tool";
+    retry.textContent = prefersTW ? "無法讀取存檔，已停止寫入。點此重試" : "Save unavailable. Writing paused. Tap to retry.";
+    retry.onclick = () => window.location.reload();
+    retry.style.pointerEvents = "auto";
+    statusEl.replaceChildren(retry);
+    return;
   }
 
-  // Periodic autosave, plus on tab hide/close -- pagehide fires reliably on
-  // both a real close and a background/app-switch on mobile Safari, unlike
-  // beforeunload.
-  // tp_tick restores saved preferences on its first call.
   mod._tp_tick(performance.now() | 0);
   if (!existing && prefersTW) mod._tp_set_language(TW_SLOT);
+  Module = mod;
   syncLanguage();
-  setInterval(() => saveNow(mod), 15000);
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") saveNow(mod);
-  });
-  window.addEventListener("pagehide", () => saveNow(mod));
 
   function frame(t) {
     // Frozen while a decision dialog (evolve/farewell) is up -- tp_tick's
@@ -1910,7 +1997,8 @@ createTPCore({
     // button was pressed. Skipping tp_tick() here doesn't erase that decay,
     // just defers it to resume the instant the dialog closes -- mirrors
     // PetScreen.swift's fix, same reasoning.
-    if (choice === "none") mod.ccall("tp_tick", null, ["number"], [t | 0]);
+    // Commit each completed minute immediately, including its random events.
+    if (choice === "none" && mod._tp_tick(t | 0)) saveNow(mod);
     // The rest of GameModel.tick(): the idle creature's pose scheduler, the
     // bath timer (which is what actually washes the creature when it ends),
     // and the long-press check -- all on the tick, never in a draw.
@@ -1928,7 +2016,6 @@ createTPCore({
       statusEl.textContent = errorLabel() + (e && e.message ? e.message : e);
       console.error(e);
     }
-    requestAnimationFrame(frame);
   }
-  requestAnimationFrame(frame);
+  startLifecycle(mod, frame);
 });

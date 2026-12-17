@@ -211,6 +211,11 @@ public:
   void release();  // soltar (pulsacion larga + confirmar)
   void syncClock(uint32_t nowEpoch);  // aplica el tiempo transcurrido apagado
   void setClock(uint32_t nowEpoch);   // fija la hora sin aplicar progresion
+  // Keep only the unfinished foreground minute across suspension or reload.
+  uint32_t tickRemainder() const { return (millis() - lastTick) % PET_TICK_MS; }
+  void rebaseTick(uint32_t remainder) {
+    lastTick = millis() - (remainder < PET_TICK_MS ? remainder : 0);
+  }
   void startFarewell();  // tambien usable desde la consola serie (BYE)
   void startRunaway();   // tambien usable desde la consola serie (RUN)
 

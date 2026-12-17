@@ -1221,6 +1221,7 @@ void Pet::save() {
   prefs.putShort("eggT2", eggTarget);
   prefs.putUChar("crack", eggTaps);
   prefs.putUChar("mist", careMistakes);
+  prefs.putUChar("mistcd", mistakeCooldown);
   // Local modification (the third one -- see upstream-expanded/README.md):
   // neglectTicks is persisted so the runaway ending stays reachable on a
   // platform whose process does not survive being closed.
@@ -1310,6 +1311,7 @@ void Pet::load() {
   }
   eggTaps = prefs.getUChar("crack", 0);
   careMistakes = prefs.getUChar("mist", 0);
+  mistakeCooldown = prefs.getUChar("mistcd", 0);
   neglectTicks = prefs.getUChar("negl", 0);  // local modification, see save()
   sleeping = prefs.getBool("sleep", false);
   lastEnd = prefs.getUChar("lend", CER_NONE);

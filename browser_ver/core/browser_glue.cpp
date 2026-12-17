@@ -59,41 +59,58 @@ extern "C" {
 EMSCRIPTEN_KEEPALIVE
 void tp_seed_random(uint32_t seed) { std::srand(seed); }
 
-// One call per rendered frame (or per fixed-step tick, TBD once the render
-// loop lands): advances the shim clock and steps the Pet the same way
-// TPPet.mm's tick() does on iOS.
-//
-// gLastClockSyncMs/kClockSyncIntervalMs: every once-a-day system (daily
-// goals, care streak, shake/walk daily caps, morning greeting) keys off
-// Pet::today(), which reads lastSeenEpoch -- and that was only ever set once,
-// on the very first tick (the !gStarted branch below). A tab left open
-// simply never saw it again: today() kept returning that same first-load day
-// number for as long as the page stayed open, so none of those systems could
-// ever roll over without a full reload. Re-syncing every 5 minutes (matching
-// GameModel.swift's own periodic resync on iOS) is cheap -- syncClock() only
-// actually re-walks minutes and saves when at least 2 have passed since the
-// last sync, so most calls are just "note the time, no-op."
+// Live minutes belong to update(). Only boot and resume may catch up
+// from the wall clock. Mixing these paths counts the same minutes twice.
 static uint32_t gLastClockSyncMs = 0;
 static const uint32_t kClockSyncIntervalMs = 5 * 60 * 1000;
+static bool gSuspended = false;
+
+static void restoreClock(uint32_t nowMs) {
+  gLastClockSyncMs = g_millis = nowMs;
+  Preferences prefs;
+  gPet.rebaseTick(prefs.getUInt("tickms", 0));
+  gPet.syncClock((uint32_t)std::time(nullptr));
+}
 
 EMSCRIPTEN_KEEPALIVE
-void tp_tick(uint32_t nowMs) {
+int tp_tick(uint32_t nowMs) {
+  if (gSuspended) return 0;
   g_millis = nowMs;
   if (!gStarted) {
     gStarted = true;
-    // The language pick is persisted in the same store as the save (setLang/
-    // setDexNamesKorean write "lang"/"dexkr"), but nothing read it back on
-    // startup, so every launch came up in English until the settings pill
-    // was tapped again. Same call TPPet.mm's init makes on iOS.
     loadLang();
     gPet.begin();
-    gPet.syncClock((uint32_t)std::time(nullptr));
-    gLastClockSyncMs = nowMs;
-  } else if (nowMs - gLastClockSyncMs >= kClockSyncIntervalMs) {
-    gLastClockSyncMs = nowMs;
-    gPet.syncClock((uint32_t)std::time(nullptr));
+    restoreClock(nowMs);
   }
-  gPet.update(g_millis);
+  const bool changed = gPet.update(nowMs);
+  if (nowMs - gLastClockSyncMs >= kClockSyncIntervalMs) {
+    gLastClockSyncMs = nowMs;
+    gPet.setClock((uint32_t)std::time(nullptr));
+  }
+  return changed;
+}
+
+// Persist a duration, never the page-relative clock value. Older saves
+// default to zero. An export while hidden must keep the original "seen".
+static void checkpoint() {
+  Preferences prefs;
+  prefs.putUInt("tickms", gPet.tickRemainder());
+  gPet.setClock((uint32_t)std::time(nullptr));
+}
+
+EMSCRIPTEN_KEEPALIVE
+void tp_suspend(uint32_t nowMs) {
+  if (!gStarted || gSuspended) return;
+  tp_tick(nowMs);
+  checkpoint();
+  gSuspended = true;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void tp_resume(uint32_t nowMs) {
+  if (!gStarted || !gSuspended) return;
+  restoreClock(nowMs);
+  gSuspended = false;
 }
 
 // A minimal end-to-end smoke test for the very first WASM build: proves
@@ -531,41 +548,9 @@ void putU32(std::vector<uint8_t> &b, uint32_t v) {
 }
 } // namespace
 
-// Pushes the live Pet into the Preferences map, which is the only thing
-// tp_export_state() below can see.
-//
-// Everything Pet::tick() does -- the per-minute stat decay, careMistakes,
-// neglectTicks -- lands in the Pet object's own fields and reaches the store
-// only when Pet::save() runs. tick() just raises pendingSave every fifth
-// tick and leaves the writing to Pet::flushSave(), which the firmware calls
-// from loop() and iOS calls after -update; this build had no equivalent, so
-// the store was written only as a side effect of syncClock()'s save() every
-// five minutes.
-//
-// On iOS that omission is invisible: backgrounding suspends the process, the
-// C++ Pet survives in memory, and nothing re-reads the store. Here, closing
-// the app destroys the WASM module outright and the next launch loads from
-// IndexedDB -- so any session shorter than that five-minute window had its
-// whole decay thrown away, and the value that came back was the last one
-// syncClock() wrote, i.e. one that had just been through the offline
-// catch-up's mercy floor of 15. Bars sat at exactly 15 for ever, and the
-// neglect path behind the runaway ending (careMistakes needs lowestStat()
-// <= 10, neglectTicks needs all four at 0) could never begin to accumulate.
-//
-// setClock() is the fix rather than flushSave(): it is public, it saves
-// unconditionally instead of waiting on pendingSave, and it also records
-// "state is current as of now" -- which stops syncClock() re-walking minutes
-// the live tick already applied. That double-walk was ageing the creature at
-// twice the intended rate for as long as the app stayed open.
-static void flushPetToStore() {
-  if (!gStarted) return;  // before begin(), saving would write defaults over
-                          // a stored save that has not been loaded yet
-  gPet.setClock((uint32_t)std::time(nullptr));
-}
-
 EMSCRIPTEN_KEEPALIVE
 int tp_export_state() {
-  flushPetToStore();
+  if (gStarted && !gSuspended) checkpoint();
   gExportBuf.clear();
   auto &s = Preferences::store();
   putU32(gExportBuf, (uint32_t)s.size());
@@ -606,51 +591,49 @@ int tp_export_state() {
 EMSCRIPTEN_KEEPALIVE
 uint8_t *tp_export_ptr() { return gExportBuf.data(); }
 
-// Replaces the whole store with what's in `data` -- must be called before
-// the first tp_tick() (which calls gPet.begin() and reads the store), or
-// not at all for a fresh save. Malformed/truncated input is ignored field
-// by field rather than trusted, since it's round-tripped through browser
-// storage a user could in principle edit.
-EMSCRIPTEN_KEEPALIVE
-void tp_import_state(const uint8_t *data, int len) {
-  auto &s = Preferences::store();
-  s.clear();
+// Parse into a temporary table. A failed read must never clear the current
+// save or turn a truncated file into a fresh game.
+static int readState(const uint8_t *data, int len, bool apply) {
+  std::map<std::string, Preferences::Value> s;
   size_t pos = 0;
   size_t n = len < 0 ? 0 : (size_t)len;
   auto need = [&](size_t k) { return pos + k <= n; };
 
-  if (!need(4)) return;
+  if (!need(4)) return 0;
   uint32_t count;
   std::memcpy(&count, data + pos, 4);
   pos += 4;
 
   for (uint32_t i = 0; i < count; i++) {
-    if (!need(1)) return;
+    if (!need(1)) return 0;
     uint8_t klen = data[pos];
     pos += 1;
-    if (!need(klen)) return;
+    if (!need(klen)) return 0;
     std::string key(reinterpret_cast<const char *>(data + pos), klen);
     pos += klen;
+    if (key.empty() || s.count(key)) return 0;
 
-    if (!need(1)) return;
+    if (!need(1)) return 0;
     uint8_t type = data[pos];
     pos += 1;
 
-    if (!need(4)) return;
+    if (!need(4)) return 0;
     uint32_t vlen;
     std::memcpy(&vlen, data + pos, 4);
     pos += 4;
-    if (!need(vlen)) return;
+    if (!need(vlen)) return 0;
     const uint8_t *vptr = data + pos;
     pos += vlen;
 
     switch (type) {
       case 0:
-        s[key] = (vlen >= 1 && vptr[0] != 0);
+        if (vlen != 1) return 0;
+        s[key] = (vptr[0] != 0);
         break;
       case 1: {
         int64_t v = 0;
-        if (vlen >= 8) std::memcpy(&v, vptr, 8);
+        if (vlen != 8) return 0;
+        std::memcpy(&v, vptr, 8);
         s[key] = v;
         break;
       }
@@ -661,9 +644,30 @@ void tp_import_state(const uint8_t *data, int len) {
         s[key] = std::vector<uint8_t>(vptr, vptr + vlen);
         break;
       default:
-        break;
+        return 0;
     }
   }
+  if (pos != n || !s.count("init") || !std::holds_alternative<bool>(s["init"]) ||
+      !std::get<bool>(s["init"])) return 0;
+  for (const char *key : {"age", "full", "joy", "ene", "hyg"}) {
+    if (!s.count(key) || !std::holds_alternative<int64_t>(s[key])) return 0;
+  }
+  if (s.count("dexn")) {
+    auto dex = std::get_if<int64_t>(&s["dexn"]);
+    if (!dex || (*dex != -1 && (*dex < 1 || *dex > DEX_COUNT))) return 0;
+  } else if (!s.count("spec")) return 0;  // legacy species index
+  if (apply) Preferences::store().swap(s);
+  return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int tp_validate_state(const uint8_t *data, int len) {
+  return readState(data, len, false);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int tp_import_state(const uint8_t *data, int len) {
+  return readState(data, len, true);
 }
 
 // --- Stat card (profile page) + rename ----------------------------------
