@@ -281,6 +281,7 @@ function syncLanguage() {
   for (const [id, text] of Object.entries(isTW ? toolbarTW : toolbarEN)) {
     document.getElementById(id).textContent = text;
   }
+  renderUpdateStatus();
   TYPE_NAMES = isTW ? TYPES_TW : TYPES_EN;
   const build = document.querySelector('meta[name="tp-build"]').content;
   document.getElementById("build").textContent = (isTW ? "版本 " : "build ") +
@@ -772,8 +773,7 @@ function drawSackGame(now) {
 //
 // PetScreen.swift's renderStarterSelect: the one screen a fresh save shows
 // before anything else. Nine starters, one generation's trio per page,
-// swiped like the stat card; a language pill top-right because Settings
-// isn't reachable yet and chooseStarter() only ever runs once.
+// swiped like the stat card, with a language shortcut at the top right.
 const STARTER_ROWS = 3, STARTER_ROW_H = 72, STARTER_ROW_GAP = 14;
 const STARTER_LANG_PILL = { x: 300, y: 78, w: 96, h: 26 };
 let starterPage = 0;
@@ -844,7 +844,7 @@ function drawStarterSelect() {
     }
   }
   ctx.textAlign = "center";
-  statusEl.textContent = (isTW ? "左右滑動切換世代，點選你的第一隻寶可夢" : "Choose your starter");
+  statusEl.textContent = (isTW ? "左右滑動切換世代，點選第一隻寶可夢。往下滑開啟設定" : "Choose your starter · Swipe down for settings");
 }
 
 function starterTap(x, y) {
@@ -871,15 +871,15 @@ function starterTap(x, y) {
 function draw() {
   if (!Module) return;
 
-  // A fresh save picks its starter before any other screen exists --
-  // same precedence as PetScreen.swift's render().
-  if (fns.awaitingStarter() !== 0) {
-    drawStarterSelect();
-    return;
-  }
-
+  // Settings (including updates) are available even before picking a starter.
+  const hideUpdates = screen !== "settings";
+  if (updates.hidden !== hideUpdates) updates.hidden = hideUpdates;
   if (screen === "settings") {
     drawSettings();
+    return;
+  }
+  if (fns.awaitingStarter() !== 0) {
+    drawStarterSelect();
     return;
   }
   if (screen === "dex") {
@@ -1041,12 +1041,12 @@ function draw() {
 }
 
 function handleTap(x, y) {
-  if (fns.awaitingStarter() !== 0) {
-    starterTap(x, y);
-    return;
-  }
   if (screen === "settings") {
     settingsTap(x, y);
+    return;
+  }
+  if (fns.awaitingStarter() !== 0) {
+    starterTap(x, y);
     return;
   }
   if (screen === "dex") {
@@ -1195,6 +1195,7 @@ function swipeAllowed() {
 // swipe opens the dex; on the dex/card, it turns pages; dir 1 = swiped
 // right, -1 = swiped left (left advances, matching upstream).
 function onSwipe(dir) {
+  if (screen === "settings") return;
   if (fns.awaitingStarter() !== 0) {
     starterPage = Math.min(Math.max(starterPage + (dir > 0 ? -1 : 1), 0), starterPageCount() - 1);
     return;
@@ -1227,7 +1228,6 @@ function onSwipe(dir) {
 // closes it if already open).
 function onSwipeV(dir) {
   if (!swipeAllowed()) return;
-  if (fns.awaitingStarter() !== 0) return;   // the picker only pages sideways
   if (screen === "dex") {
     dexScreen = "grid";
     screen = "idle";
@@ -1244,9 +1244,10 @@ function onSwipeV(dir) {
   if (screen !== "idle" || choice !== "none") return;
   if (dir > 0) { // down: settings
     screen = "settings";
+    if (updateState === "current") renderUpdateStatus("");
     return;
   }
-  if (fns.isEgg() !== 0) return; // up: the stat card
+  if (fns.awaitingStarter() !== 0 || fns.isEgg() !== 0) return; // up: the stat card
   screen = "card";
   cardPage = 0;
 }
@@ -1367,7 +1368,9 @@ async function writeSave(bytes) {
     });
   } catch (e) {
     console.warn("[save] write failed:", e);
+    return false;
   }
+  return true;
 }
 
 // Pulls the current store out of wasm memory as a fresh Uint8Array (the
@@ -1389,8 +1392,90 @@ function importStateBytes(mod, bytes) {
 
 async function saveNow(mod) {
   if (!mod) return;   // cleared by "Reset game…" while the page unloads
-  await writeSave(exportStateBytes(mod));
+  return writeSave(exportStateBytes(mod));
 }
+
+// --- PWA updates ----------------------------------------------------------
+const updates = document.getElementById("updates");
+const updateButton = document.getElementById("checkUpdate");
+const updateStatus = document.getElementById("updateStatus");
+const updateMessages = {
+  checking: ["Checking…", "正在檢查更新…"],
+  installing: ["Updating…", "正在下載更新…"],
+  restarting: ["Restarting…", "正在重新載入…"],
+  current: ["Up to date", "已是最新版本"],
+  offline: ["Offline. Reconnect and try again.", "目前離線，連上網路後請再試一次"],
+  failed: ["Update failed. Try again.", "更新失敗，請稍後再試"],
+  saveFailed: ["Could not save. Tap to retry.", "存檔失敗，請再點一次重試"],
+  unsupported: ["Updates unavailable in this browser", "此瀏覽器不支援更新"],
+};
+let updateState = "";
+function renderUpdateStatus(state = updateState) {
+  updateState = state;
+  updateButton.disabled = ["checking", "installing", "restarting"].includes(state);
+  updateButton.textContent = isTW ? "檢查更新" : "Check for updates";
+  updateStatus.textContent = state ? updateMessages[state][isTW ? 1 : 0] : "";
+}
+
+// The first worker claims the page too. Only reload when replacing a worker,
+// and wait for the current save transaction before discarding the page.
+// Some privacy settings block access to the property itself.
+let workers;
+try { workers = navigator.serviceWorker; } catch (e) { console.warn("[update]", e); }
+let controller = workers?.controller;
+async function restartForUpdate() {
+  if (updateState === "restarting") return;
+  renderUpdateStatus("restarting");
+  if (Module && !languagePicker.disabled && (await saveNow(Module)) === false) {
+    renderUpdateStatus("saveFailed");
+    return;
+  }
+  window.location.reload();
+}
+
+let registration;
+async function checkForUpdate(manual = false) {
+  if (updateButton.disabled) return;
+  if (updateState === "saveFailed") {
+    if (manual) await restartForUpdate();
+    return;
+  }
+  if (!workers) return renderUpdateStatus("unsupported");
+  if (navigator.onLine === false) return renderUpdateStatus("offline");
+  renderUpdateStatus("checking");
+  try {
+    if (!registration) {
+      registration = await workers.register("sw.js", { updateViaCache: "none" });
+    }
+    // An update may already be installing when the app returns to the foreground.
+    if (!registration.installing && !registration.waiting) await registration.update();
+    if (updateState !== "checking") return;
+    const next = registration.installing || registration.waiting;
+    if (!next) return renderUpdateStatus(manual || !updates.hidden ? "current" : "");
+    renderUpdateStatus("installing");
+    const observe = () => {
+      if (next.state === "redundant") renderUpdateStatus("failed");
+      if (next.state === "activated" && updateState === "installing") renderUpdateStatus("current");
+      if (["activated", "redundant"].includes(next.state)) next.removeEventListener("statechange", observe);
+    };
+    next.addEventListener("statechange", observe);
+    observe();
+  } catch (error) {
+    console.warn("[update]", error);
+    registration = null;
+    if (updateState === "checking") renderUpdateStatus(navigator.onLine ? "failed" : "offline");
+  }
+}
+workers?.addEventListener("controllerchange", () => {
+  const previous = controller;
+  controller = workers.controller;
+  if (previous && controller && previous !== controller) restartForUpdate();
+});
+updateButton.addEventListener("click", () => checkForUpdate(true));
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") checkForUpdate();
+});
+checkForUpdate();
 
 // --- Sprite file picker ---------------------------------------------------
 //

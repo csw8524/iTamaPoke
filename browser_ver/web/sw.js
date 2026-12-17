@@ -19,7 +19,6 @@ const FILES = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./icon.png",
   "./tp_core.js",
   "./tp_core.wasm",
   "./sprites.js",
@@ -40,23 +39,15 @@ const FILES = [
 ];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    // One file at a time rather than addAll: a local dev checkout has no
-    // icon.png (the deploy workflow copies it in), and a single 404 must
-    // not veto the whole install.
-    //
-    // `cache: "reload"` on each fetch skips the browser's *HTTP* cache.
-    // Without it a new worker can precache files the HTTP layer still has
-    // from the previous deploy -- a new cache name full of old files, which
-    // looks exactly like the update never happened.
-    caches.open(CACHE)
-      .then((cache) => Promise.all(FILES.map((f) =>
-        fetch(new Request(f, { cache: "reload" }))
-          .then((res) => (res.ok ? cache.put(f, res) : null))
-          .catch(() => {})
-      )))
-      .then(() => self.skipWaiting())
-  );
+  // Never activate a partial release. A failed download keeps the previous
+  // worker and its complete offline cache in place. The icon is local-dev optional.
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    const reload = (path) => new Request(path, { cache: "reload" });
+    await cache.addAll(FILES.map(reload));
+    await cache.add(reload("./icon.png")).catch(() => {});
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {
@@ -73,7 +64,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   event.respondWith(
-    caches.match(event.request, { ignoreSearch: true }).then((hit) => {
+    caches.match(event.request, { cacheName: CACHE, ignoreSearch: true }).then((hit) => {
       if (hit) return hit;
       return fetch(event.request).then((res) => {
         if (res.ok && new URL(event.request.url).origin === self.location.origin) {
